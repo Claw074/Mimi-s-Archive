@@ -1,0 +1,429 @@
+<script>
+    // BOOKWORM — minimal SPA client with mock data and persistence
+    (() => {
+      // Utilities
+      // Utilities
+      const $ = (sel, root = document) => root.querySelector(sel);
+      const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+      const genId = () => Math.random().toString(36).substr(2, 9);
+      const escapeHtml = (str) => (str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+      const debounce = (fn, delay) => {
+        let timer;
+        return (...args) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => fn(...args), delay);
+        };
+      };
+
+      // Mock initial stories
+      const initialStories = [
+        {
+          id: genId(), title: "The Quiet Library", author: "L. Wren",
+          fandom: "Original", excerpt: "A small town's forgotten library hides an impossible book.",
+          coverColor: "#dfeee2", tags: ["Slow Burn", "Cozy", "Mystery"], chapters: [
+            { id: genId(), title: "Chapter 1", body: "The bell over the door jingled like a soft apology.\n\nShe loved that sound." }
+          ],
+          stats: { reads: 2450, likes: 340, bookmarks: 152 }, rating: "General", status: "In Progress",
+          createdAt: Date.now() - 1000 * 60 * 60 * 24 * 30
+        },
+        {
+          id: genId(), title: "Rose & Thorn (A Slow Bloom)", author: "RoraT",
+          fandom: "Fanfiction - Legacy", excerpt: "Enemies at dawn, something warmer by dusk.",
+          coverColor: "#fff0d9", tags: ["Enemies to Lovers", "Slow Burn", "Angst"], chapters: [
+            { id: genId(), title: "Prologue", body: "The city smelled of rain and old coffee." }
+          ],
+          stats: { reads: 12450, likes: 2021, bookmarks: 1840 }, rating: "Teen And Up Audiences", status: "Complete", createdAt: Date.now() - 1000 * 60 * 60 * 24 * 200
+        },
+        {
+          id: genId(), title: "Starlit Errands", author: "M. Navarre",
+          fandom: "Original", excerpt: "Short vignettes about small, tender choices.",
+          coverColor: "#efe8ff", tags: ["Slice of Life", "Vignettes", "Comfort"], chapters: [
+            { id: genId(), title: "1", body: "He dropped the letter into the box with careful hands." }
+          ],
+          stats: { reads: 780, likes: 120, bookmarks: 40 }, rating: "General", status: "In Progress", createdAt: Date.now() - 1000 * 60 * 60 * 24 * 12
+        }
+      ];
+
+      // Persistence
+      const LS_KEYS = { STORIES: "bookworm_stories_v1", DRAFTS: "bookworm_drafts_v1", PROFILE: "bookworm_profile_v1", LIBRARY: "bookworm_library_v1" };
+      function loadStories() { return JSON.parse(localStorage.getItem(LS_KEYS.STORIES) || "null") || initialStories; }
+      function saveStories(list) { localStorage.setItem(LS_KEYS.STORIES, JSON.stringify(list)); }
+      function loadDrafts() { return JSON.parse(localStorage.getItem(LS_KEYS.DRAFTS) || "{}"); }
+      function saveDrafts(d) { localStorage.setItem(LS_KEYS.DRAFTS, JSON.stringify(d)); }
+      function loadProfile() { return JSON.parse(localStorage.getItem(LS_KEYS.PROFILE) || "null") || { username: "reader42", bio: "A cozy reader.", avatarColor: "#f4cf6b", favorites: ["Slow Burn", "Cozy"] }; }
+      function saveProfile(p) { localStorage.setItem(LS_KEYS.PROFILE, JSON.stringify(p)); }
+      function loadLibrary() { return JSON.parse(localStorage.getItem(LS_KEYS.LIBRARY) || "null") || { shelves: { currentlyReading: [], wantToRead: [], completed: [], bookmarked: [] } }; }
+      function saveLibrary(l) { localStorage.setItem(LS_KEYS.LIBRARY, JSON.stringify(l)); }
+
+      // App state
+      let stories = loadStories();
+      let drafts = loadDrafts();
+      let profile = loadProfile();
+      let library = loadLibrary();
+
+      // Simple router: render functions
+      const app = $("#app");
+      const templateCard = $("#story-card-template");
+
+      // Navigation bindings
+      function navBind() {
+        $("#nav-home").addEventListener("click", () => renderHome());
+        $("#nav-explore").addEventListener("click", () => renderExplore());
+        $("#nav-search").addEventListener("click", () => renderExplore());
+        $("#nav-library").addEventListener("click", () => renderLibrary());
+        $("#nav-write").addEventListener("click", () => renderWrite());
+        $("#nav-profile").addEventListener("click", () => renderProfile());
+      }
+
+      function gatherTags(list) {
+        const counts = {};
+        list.forEach(s => (s.tags || []).forEach(t => counts[t] = (counts[t] || 0) + 1));
+        return Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+      }
+
+      // --- Render: HOME ---
+      function renderHome() {
+        app.innerHTML = `
+          <section class="hero">
+            <div class="left">
+              <div class="brand-tag">BOOKWORM</div>
+              <h1>Because writing and designing is beautiful.</h1>
+              <p class="lead">A cozy, creative platform for writers and readers—publish stories, craft covers, and explore by tags and fandoms.</p>
+              <div class="hero-cta">
+                <button class="btn btn-primary" id="cta-explore">Explore Stories</button>
+                <button class="btn btn-secondary" id="cta-write">Start Writing</button>
+              </div>
+            </div>
+            <aside class="showcase">
+              <div style="display:flex;flex-direction:column;gap:12px">
+                <div style="font-weight:700;color:var(--green-700)">Trending Stories</div>
+                <div class="grid" id="home-trending"></div>
+                <div style="font-weight:700;color:var(--green-700);margin-top:8px">Recently Updated</div>
+                <div class="grid" id="home-recent"></div>
+              </div>
+            </aside>
+          </section>
+
+          <section class="section">
+            <h2>New Stories</h2>
+            <div class="grid" id="home-new"></div>
+          </section>
+
+          <section class="section">
+            <h2>Completed Stories</h2>
+            <div class="grid" id="home-completed"></div>
+          </section>
+        `;
+
+        const sortedByReads = [...stories].sort((a, b) => (b.stats?.reads || 0) - (a.stats?.reads || 0));
+        const trending = sortedByReads.slice(0, 3);
+        const recent = [...stories].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3);
+        const newOnes = recent;
+        const completed = stories.filter(s => s.status && s.status.toLowerCase().includes("complete"));
+
+        renderCardsInto("#home-trending", trending);
+        renderCardsInto("#home-recent", recent);
+        renderCardsInto("#home-new", newOnes);
+        renderCardsInto("#home-completed", completed);
+
+        $("#cta-explore").addEventListener("click", () => renderExplore());
+        $("#cta-write").addEventListener("click", () => renderWrite());
+      }
+
+      function renderCardsInto(containerSel, list) {
+        const container = $(containerSel);
+        if (!container) return;
+        container.innerHTML = "";
+        list.forEach(s => {
+          const tpl = templateCard.content.cloneNode(true);
+          const article = tpl.querySelector(".story-card");
+          article.querySelector(".cover").style.background = `linear-gradient(135deg, ${s.coverColor}, #fff)`;
+          article.querySelector(".cover").textContent = s.title.split(" ").slice(0, 2).join(" ");
+          article.querySelector(".title").textContent = s.title;
+          article.querySelector(".author").textContent = s.author;
+          article.querySelector(".fandom").textContent = s.fandom || "Original";
+          article.querySelector(".excerpt").textContent = s.excerpt || "";
+          const tagsEl = tpl.querySelector(".tags");
+          (s.tags || []).slice(0, 4).forEach(t => {
+            const btn = document.createElement("button");
+            btn.className = "tag"; btn.textContent = t;
+            btn.onclick = (e) => { e.stopPropagation(); renderExplore({ includeTags: [t] }); }
+            tagsEl.appendChild(btn);
+          });
+          tpl.querySelector(".stats").innerHTML = `<span class="stat">❤ ${s.stats?.likes || 0}</span><span class="stat">★ ${s.stats?.bookmarks || 0}</span><span class="stat">👁 ${s.stats?.reads || 0}</span>`;
+          article.onclick = () => renderStory(s.id);
+          container.appendChild(tpl);
+        });
+      }
+
+      // --- Explore ---
+      function renderExplore(preFill = {}) {
+        const included = new Set(preFill.includeTags || []);
+        const excluded = new Set();
+
+        app.innerHTML = `
+          <section class="section">
+            <h2>Explore</h2>
+            <div class="explore-top">
+              <div class="searchbar">
+                <input placeholder="Search by title, author, fandom, tag..." id="explore-q" />
+                <button class="tool-btn" id="clear-q">Clear</button>
+              </div>
+              <div class="filters" id="filter-pills"></div>
+            </div>
+            <div style="display:flex;gap:18px">
+              <aside style="width:260px">
+                <div class="story-meta">
+                  <strong>Filters</strong>
+                  <div style="margin-top:8px">
+                    <div><label>Rating</label>
+                      <div id="filter-rating" style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"></div>
+                    </div>
+                    <div style="margin-top:8px"><label>Status</label>
+                      <div id="filter-status" style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"></div>
+                    </div>
+                    <div style="margin-top:8px">
+                      <label>Tags (click to add)</label>
+                      <div id="popular-tags" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+              <div style="flex:1">
+                <div id="explore-results" class="grid"></div>
+              </div>
+            </div>
+          </section>
+        `;
+
+        const qInput = $("#explore-q");
+        if (preFill.q) qInput.value = preFill.q;
+        $("#clear-q").onclick = () => { qInput.value = ""; doSearch(); };
+
+        const ratings = ["General", "Teen And Up Audiences", "Mature", "Explicit"];
+        const statuses = ["Complete", "In Progress"];
+
+        ratings.forEach(r => {
+          const b = document.createElement("button"); b.className = "filter-pill"; b.textContent = r;
+          b.onclick = () => { toggleActive(b); doSearch(); };
+          $("#filter-rating").appendChild(b);
+        });
+        statuses.forEach(s => {
+          const b = document.createElement("button"); b.className = "filter-pill"; b.textContent = s;
+          b.onclick = () => { toggleActive(b); doSearch(); };
+          $("#filter-status").appendChild(b);
+        });
+
+        const tagsFreq = gatherTags(stories);
+        tagsFreq.slice(0, 20).forEach(t => {
+          const b = document.createElement("button"); b.className = "tag"; b.textContent = t;
+          b.onclick = () => { included.add(t); doSearch(); renderFilterPills(); };
+          $("#popular-tags").appendChild(b);
+        });
+
+        function renderFilterPills() {
+          const f = $("#filter-pills"); f.innerHTML = "";
+          included.forEach(t => {
+            const btn = document.createElement("button"); btn.className = "filter-pill active"; btn.textContent = t + " — include";
+            btn.onclick = () => { included.delete(t); doSearch(); renderFilterPills(); };
+            f.appendChild(btn);
+          });
+          excluded.forEach(t => {
+            const btn = document.createElement("button"); btn.className = "filter-pill"; btn.textContent = t + " — exclude";
+            btn.onclick = () => { excluded.delete(t); doSearch(); renderFilterPills(); };
+            f.appendChild(btn);
+          });
+        }
+
+        if (preFill.includeTags) preFill.includeTags.forEach(t => included.add(t));
+        renderFilterPills();
+
+        qInput.addEventListener("input", debounce(doSearch, 250));
+
+        function doSearch() {
+          const activeRating = $("#filter-rating").querySelector(".filter-pill.active");
+          const activeStatus = $("#filter-status").querySelector(".filter-pill.active");
+          const q = qInput.value.trim().toLowerCase();
+          const results = stories.filter(s => {
+            if (activeRating && s.rating !== activeRating.textContent) return false;
+            if (activeStatus && !s.status?.toLowerCase().includes(activeStatus.textContent.toLowerCase())) return false;
+            const tset = new Set(s.tags || []);
+            for (let t of included) if (!tset.has(t)) return false;
+            for (let t of excluded) if (tset.has(t)) return false;
+            if (!q) return true;
+            const fields = [s.title, s.author, s.fandom, ...(s.tags || [])].join(" ").toLowerCase();
+            return fields.includes(q);
+          });
+          renderCardsInto("#explore-results", results);
+        }
+
+        doSearch();
+
+        function toggleActive(el) {
+          el.classList.toggle("active");
+        }
+      }
+
+      // --- Story Page ---
+      function renderStory(storyId) {
+        const s = stories.find(x => x.id === storyId);
+        if (!s) return renderHome();
+
+        app.innerHTML = `
+          <div class="story-page">
+            <aside class="story-meta">
+              <div class="story-cover-large" style="background: linear-gradient(135deg, ${s.coverColor}, #fff);">${s.title.split(" ").slice(0, 2).join(" ")}</div>
+              <div style="margin-top:10px;display:flex;gap:8px">
+                <button class="btn btn-primary" id="read-btn">Read</button>
+                <button class="btn" id="add-lib">Add to Library</button>
+              </div>
+              <div style="margin-top:12px"><strong>Tags</strong>
+                <div style="margin-top:8px" id="story-tags"></div>
+              </div>
+              <div style="margin-top:10px;color:var(--muted-text)">
+                <div>Rating: ${s.rating || "General"}</div>
+                <div>Status: ${s.status || "In Progress"}</div>
+                <div>Chapters: ${s.chapters?.length || 0}</div>
+                <div>Words: ${(s.chapters || []).reduce((sum, ch) => sum + (ch.body ? ch.body.split(/\s+/).length : 0), 0)}</div>
+              </div>
+            </aside>
+
+            <div class="story-main">
+              <div class="story-header">
+                <h1 style="margin:0;font-family:Merriweather,serif">${s.title}</h1>
+                <div class="byline" style="margin-top:6px">${s.author} · <em>${s.fandom || 'Original'}</em></div>
+                <p style="margin-top:12px;color:#333">${s.excerpt}</p>
+              </div>
+
+              <section style="margin-top:12px">
+                <h3>Chapters</h3>
+                <div id="chapter-list" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
+              </section>
+            </div>
+          </div>
+        `;
+
+        const tagWrap = $("#story-tags");
+        (s.tags || []).forEach(t => {
+          const b = document.createElement("button"); b.className = "tag"; b.textContent = t;
+          b.onclick = () => renderExplore({ includeTags: [t], q: t });
+          tagWrap.appendChild(b);
+        });
+
+        const cl = $("#chapter-list");
+        (s.chapters || []).forEach((ch, idx) => {
+          const row = document.createElement("div");
+          row.style.display = "flex"; row.style.justifyContent = "space-between"; row.style.alignItems = "center";
+          row.innerHTML = `<div><strong>${idx + 1}. ${ch.title}</strong><div style="font-size:13px;color:var(--muted-text)">${(ch.body || "").slice(0, 120)}...</div></div>
+            <div style="display:flex;gap:8px">
+              <button class="btn" data-ch="${ch.id}">Preview</button>
+              <button class="btn btn-primary" data-read="${ch.id}">Read</button>
+            </div>`;
+          cl.appendChild(row);
+          row.querySelector("[data-read]").onclick = () => renderReader(s.id, ch.id);
+          row.querySelector("[data-ch]").onclick = () => alert("Preview:\n\n" + (ch.body || "").slice(0, 800));
+        });
+
+        $("#read-btn").onclick = () => {
+          const first = s.chapters?.[0];
+          if (first) renderReader(s.id, first.id);
+          else alert("No chapters yet — try a preview.");
+        };
+
+        $("#add-lib").onclick = () => {
+          library.shelves.bookmarked.push(s.id);
+          saveLibrary(library);
+          alert("Added to Bookmarked shelf.");
+        };
+      }
+
+      // --- Reader ---
+      function renderReader(storyId, chapterId) {
+        const s = stories.find(x => x.id === storyId);
+        if (!s) return renderHome();
+        const chIdx = s.chapters.findIndex(c => c.id === chapterId);
+        const ch = s.chapters[chIdx];
+
+        app.innerHTML = `
+          <div style="display:flex;gap:18px;align-items:flex-start">
+            <div style="flex:1">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <div>
+                  <div style="font-family:Merriweather,serif;font-size:20px">${s.title}</div>
+                  <div style="color:var(--muted-text)">${s.author} · ${ch.title}</div>
+                </div>
+                <div class="reading-controls">
+                  <button class="tool-btn" id="font-decrease">A-</button>
+                  <button class="tool-btn" id="font-increase">A+</button>
+                  <button class="tool-btn" id="toggle-width">Width</button>
+                  <button class="tool-btn" id="toggle-theme">Dark</button>
+                </div>
+              </div>
+
+              <article class="reading-article" id="reader-card">
+                <h2 class="reader-title">${ch.title}</h2>
+                <div class="reader-body" id="reader-body"><p>${escapeHtml(ch.body).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>")}</p></div>
+              </article>
+
+              <div style="display:flex;justify-content:space-between;margin-top:12px">
+                <div>
+                  <button class="btn" id="prev-ch">Previous</button>
+                  <button class="btn btn-primary" id="next-ch">Next</button>
+                </div>
+                <div style="color:var(--muted-text)">Ch ${chIdx + 1} of ${s.chapters.length}</div>
+              </div>
+            </div>
+
+            <aside style="width:260px">
+              <div class="story-meta">
+                <strong>Contents</strong>
+                <div style="margin-top:8px" id="toc"></div>
+              </div>
+            </aside>
+          </div>
+        `;
+
+        const toc = $("#toc");
+        s.chapters.forEach((c, i) => {
+          const el = document.createElement("div");
+          el.style.padding = "6px 0"; el.style.borderBottom = "1px dashed rgba(0,0,0,0.03)";
+          el.innerHTML = `<a href="#" data-ch="${c.id}" style="color:var(--green-700)">${i + 1}. ${c.title}</a>`;
+          toc.appendChild(el);
+          el.querySelector("a").onclick = (e) => { e.preventDefault(); renderReader(s.id, c.id); };
+        });
+
+        let fontSize = 18;
+        const readerBody = $("#reader-body");
+        const readerCard = $("#reader-card");
+
+        $("#font-increase").onclick = () => { fontSize += 2; readerBody.style.fontSize = fontSize + "px"; };
+        $("#font-decrease").onclick = () => { if (fontSize > 12) fontSize -= 2; readerBody.style.fontSize = fontSize + "px"; };
+        $("#toggle-width").onclick = () => { readerBody.style.maxWidth = readerBody.style.maxWidth === "100%" ? "70ch" : "100%"; };
+        $("#toggle-theme").onclick = () => {
+          const isDark = readerCard.style.background === "rgb(42, 42, 42)";
+          readerCard.style.background = isDark ? "white" : "#2a2a2a";
+          readerBody.style.color = isDark ? "#222" : "#f1f1f1";
+        };
+
+        const prevBtn = $("#prev-ch");
+        const nextBtn = $("#next-ch");
+
+        if (chIdx > 0) prevBtn.onclick = () => renderReader(s.id, s.chapters[chIdx - 1].id);
+        else prevBtn.disabled = true;
+
+        if (chIdx < s.chapters.length - 1) nextBtn.onclick = () => renderReader(s.id, s.chapters[chIdx + 1].id);
+        else nextBtn.disabled = true;
+      }
+
+      // --- Placeholder Views ---
+      function renderLibrary() { app.innerHTML = `<section class="section"><h2>Library</h2><p>Your saved stories will appear here.</p></section>`; }
+      function renderWrite() { app.innerHTML = `<section class="section"><h2>Write</h2><p>Editor interface for creating stories.</p></section>`; }
+      function renderProfile() { app.innerHTML = `<section class="section"><h2>Profile</h2><p>User preferences and history.</p></section>`; }
+
+      // Init
+      document.addEventListener("DOMContentLoaded", () => {
+        navBind();
+        renderHome();
+      });
+    })();
+  </script>
